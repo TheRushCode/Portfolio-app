@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, NavLink, Outlet, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { LayoutDashboard, LogOut, ArrowUpRight } from 'lucide-react';
+import { LayoutDashboard, LogOut, ArrowUpRight, Bell, Fingerprint } from 'lucide-react';
 import {
   resourceNames,
   resourceSchemas,
@@ -18,6 +18,16 @@ import { Details, QueryState, PageHeading } from '../public';
 import { PasswordChange } from '../auth';
 import { Button } from '../components/ui/button';
 import { Confirm } from '../components/ui/confirm';
+import { OfflineBanner, PullToRefresh } from '../mobile/components';
+import { openAdminMediaPreview } from '../mobile/files';
+import { hapticNotification } from '../mobile/haptics';
+import {
+  notifyUnreadInquiries,
+  registerAdminPushNotifications,
+  unregisterAdminPushNotifications,
+} from '../mobile/notifications';
+import { isNativePlatform, resolveApiUrl } from '../mobile/platform';
+import { biometricAuth, pushPreferences, secureStorage } from '../mobile/storage';
 import { SEO } from '../seo';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
 
@@ -65,7 +75,13 @@ export function AdminLayout() {
         <Button
           onClick={async () => {
             try {
-              await api('/auth/logout', { method: 'POST' });
+              const refreshToken = await secureStorage.getRefreshToken();
+              await unregisterAdminPushNotifications();
+              await api('/auth/logout', {
+                method: 'POST',
+                ...(refreshToken ? { body: JSON.stringify({ refreshToken }) } : {}),
+              });
+              await secureStorage.clearTokens();
               client.clear();
               navigate('/admin/login');
             } catch (error) {
@@ -78,7 +94,10 @@ export function AdminLayout() {
         </Button>
       </aside>
       <main id="main-content" className="admin-main">
-        <Outlet />
+        <OfflineBanner />
+        <PullToRefresh>
+          <Outlet />
+        </PullToRefresh>
       </main>
     </div>
   );
@@ -103,6 +122,14 @@ export function Dashboard() {
     queryKey: ['dashboard'],
     queryFn: () => api<DashboardData>('/admin/dashboard'),
   });
+  const previousUnread = useRef<number | null>(null);
+  useEffect(() => {
+    if (!query.data) return;
+    if (previousUnread.current !== null && query.data.unread > previousUnread.current) {
+      void notifyUnreadInquiries(query.data.unread - previousUnread.current);
+    }
+    previousUnread.current = query.data.unread;
+  }, [query.data]);
   return (
     <>
       <PageHeading
@@ -853,7 +880,19 @@ function MediaRow({ item, refresh }: { item: MediaItem; refresh: () => void }) {
       <p>
         {item.contentType} · {(item.bytes / 1024).toFixed(0)} KB
       </p>
-      <a href={'/api/v1/admin/media/' + item.id + '/preview'} target="_blank" rel="noreferrer">
+      <a
+        href={resolveApiUrl('/api/v1/admin/media/' + item.id + '/preview')}
+        target="_blank"
+        rel="noreferrer"
+        onClick={(event) => {
+          if (isNativePlatform()) {
+            event.preventDefault();
+            void openAdminMediaPreview('/api/v1/admin/media/' + item.id + '/preview').catch(
+              errorToast,
+            );
+          }
+        }}
+      >
         Preview file ↗
       </a>
       <code className="media-path">{item.path}</code>
@@ -1022,10 +1061,97 @@ export function AnalyticsPage() {
   );
 }
 export function SecurityPage() {
+  const native = isNativePlatform();
+  const [biometricSaved, setBiometricSaved] = useState(false);
+  const [pushToken, setPushToken] = useState<string | undefined>(undefined);
+  const [busyPush, setBusyPush] = useState(false);
+  const statusQuery = useQuery({
+    queryKey: ['push-status'],
+    queryFn: () =>
+      api<{ configured: boolean; registeredDevices: number }>('/admin/notifications/status'),
+  });
+
+  useEffect(() => {
+    if (!native) return;
+    void biometricAuth.isSaved().then(setBiometricSaved);
+    void pushPreferences.getToken().then(setPushToken);
+  }, [native]);
+
   return (
     <>
       <PageHeading title="Account security" />
       <PasswordChange />
+      <section className="glass form-panel security-section">
+        <h2>Mobile alerts & device security</h2>
+        <p className="muted">
+          Server push status:{' '}
+          {statusQuery.data
+            ? statusQuery.data.configured
+              ? `Configured (${statusQuery.data.registeredDevices} registered device(s))`
+              : `Awaiting FCM server credentials (${statusQuery.data.registeredDevices} registered device(s))`
+            : 'Checking…'}
+        </p>
+        {native ? (
+          <div className="actions">
+            <Button
+              type="button"
+              variant="primary"
+              disabled={busyPush}
+              onClick={async () => {
+                setBusyPush(true);
+                try {
+                  const res = await registerAdminPushNotifications();
+                  if (res.registered) {
+                    void hapticNotification('success');
+                    toast.success('Push notifications enabled for new inquiries');
+                    setPushToken(await pushPreferences.getToken());
+                    void statusQuery.refetch();
+                  } else {
+                    toast.info(res.reason || 'Push notifications could not be enabled');
+                  }
+                } finally {
+                  setBusyPush(false);
+                }
+              }}
+            >
+              <Bell size={16} aria-hidden="true" />
+              {pushToken ? 'Refresh inquiry push registration' : 'Enable inquiry push alerts'}
+            </Button>
+            {pushToken && (
+              <Button
+                type="button"
+                onClick={async () => {
+                  await unregisterAdminPushNotifications();
+                  setPushToken(undefined);
+                  void statusQuery.refetch();
+                  toast.success('Push alerts disabled on this device');
+                }}
+              >
+                Disable push alerts
+              </Button>
+            )}
+            {biometricSaved && (
+              <Button
+                type="button"
+                variant="danger"
+                onClick={async () => {
+                  await biometricAuth.clearCredentials();
+                  setBiometricSaved(false);
+                  toast.success('Biometric unlock removed from this device');
+                }}
+              >
+                <Fingerprint size={16} aria-hidden="true" />
+                Remove biometric unlock
+              </Button>
+            )}
+          </div>
+        ) : (
+          <p className="muted">
+            Biometric unlock and native inquiry push alerts are managed directly inside the Android
+            and iOS mobile app.
+          </p>
+        )}
+      </section>
     </>
   );
 }

@@ -397,4 +397,68 @@ describe('Authentication, CMS and inquiries', () => {
     expect(JSON.stringify(result.body)).not.toContain('mongodb');
     await mongoose.connect(mongo.getUri('portfolio_test'));
   });
+  it('supports Capacitor Bearer auth, refresh rotation, and push token registration', async () => {
+    // Untrusted origin with spoofed X-Client-Platform must still be rejected.
+    expect(
+      (
+        await request(app)
+          .post('/api/v1/auth/login')
+          .set('origin', 'https://evil.test')
+          .set('x-client-platform', 'capacitor')
+          .send({ email: testEmail, password: 'NewPasswordSecure123' })
+      ).status,
+    ).toBe(403);
+
+    const mobileLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .set('origin', 'https://localhost')
+      .set('x-client-platform', 'capacitor')
+      .send({ email: testEmail, password: 'NewPasswordSecure123' });
+    expect(mobileLogin.status).toBe(200);
+    expect(typeof mobileLogin.body.accessToken).toBe('string');
+    expect(typeof mobileLogin.body.refreshToken).toBe('string');
+
+    const me = await request(app)
+      .get('/api/v1/auth/me')
+      .set('authorization', 'Bearer ' + mobileLogin.body.accessToken);
+    expect(me.status).toBe(200);
+    expect(me.body.user.email).toBe(testEmail);
+
+    const registerPush = await request(app)
+      .post('/api/v1/admin/notifications/register')
+      .set('origin', 'https://localhost')
+      .set('x-client-platform', 'capacitor')
+      .set('authorization', 'Bearer ' + mobileLogin.body.accessToken)
+      .send({ token: 'fcm-test-device-token-12345', platform: 'android', deviceName: 'Pixel' });
+    expect(registerPush.status).toBe(201);
+
+    const pushStatus = await request(app)
+      .get('/api/v1/admin/notifications/status')
+      .set('authorization', 'Bearer ' + mobileLogin.body.accessToken);
+    expect(pushStatus.status).toBe(200);
+    expect(pushStatus.body.registeredDevices).toBe(1);
+
+    const rotated = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('origin', 'https://localhost')
+      .set('x-client-platform', 'capacitor')
+      .send({ refreshToken: mobileLogin.body.refreshToken });
+    expect(rotated.status).toBe(200);
+    expect(rotated.body.refreshToken).not.toBe(mobileLogin.body.refreshToken);
+
+    const unregister = await request(app)
+      .delete('/api/v1/admin/notifications/register')
+      .set('origin', 'https://localhost')
+      .set('x-client-platform', 'capacitor')
+      .set('authorization', 'Bearer ' + rotated.body.accessToken)
+      .send({ token: 'fcm-test-device-token-12345' });
+    expect(unregister.status).toBe(200);
+
+    const logout = await request(app)
+      .post('/api/v1/auth/logout')
+      .set('origin', 'https://localhost')
+      .set('x-client-platform', 'capacitor')
+      .send({ refreshToken: rotated.body.refreshToken });
+    expect(logout.status).toBe(200);
+  });
 });

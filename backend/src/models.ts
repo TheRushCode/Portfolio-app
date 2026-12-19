@@ -118,6 +118,18 @@ const analyticsSchema = new Schema({
 });
 analyticsSchema.index({ day: 1, path: 1, type: 1 }, { unique: true });
 export const Analytics = mongoose.model('Analytics', analyticsSchema);
+const deviceTokenSchema = new Schema(
+  {
+    userId: { type: Schema.Types.ObjectId, required: true, index: true },
+    token: { type: String, required: true, unique: true },
+    platform: { type: String, enum: ['android', 'ios'], required: true },
+    deviceName: { type: String, default: '' },
+    enabled: { type: Boolean, default: true },
+    lastSeenAt: { type: Date, default: Date.now },
+  },
+  { timestamps: true },
+);
+export const DeviceToken = mongoose.model('DeviceToken', deviceTokenSchema);
 export function publicRecord(document: { toObject: () => Record<string, unknown> }) {
   const record = document.toObject();
   return {

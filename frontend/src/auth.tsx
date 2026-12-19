@@ -1,10 +1,21 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, Outlet, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Fingerprint } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ApiError, errorToast } from './api';
 import { Button } from './components/ui/button';
+import { hapticNotification } from './mobile/haptics';
+import { isNativePlatform } from './mobile/platform';
+import { biometricAuth, secureStorage } from './mobile/storage';
 import { SEO } from './seo';
+
+type LoginResponse = {
+  user: { id: string; name: string; email: string };
+  accessToken?: string;
+  refreshToken?: string;
+};
+
 export function AdminGuard() {
   const query = useQuery({
     queryKey: ['session'],
@@ -21,18 +32,61 @@ export function AdminGuard() {
     );
   return <Outlet />;
 }
+
 export function AuthPage({ mode = 'login' }: { mode?: 'login' | 'forgot' | 'reset' }) {
   const [params] = useSearchParams();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricSaved, setBiometricSaved] = useState(false);
+  const [rememberBiometric, setRememberBiometric] = useState(false);
   const navigate = useNavigate();
   const client = useQueryClient();
+  const native = isNativePlatform();
+
+  useEffect(() => {
+    if (mode !== 'login' || !native) return;
+    let active = true;
+    void Promise.all([biometricAuth.isAvailable(), biometricAuth.isSaved()]).then(
+      ([avail, saved]) => {
+        if (!active) return;
+        setBiometricAvailable(avail.available);
+        setBiometricSaved(saved);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [mode, native]);
+
   const title =
     mode === 'login'
       ? 'Welcome back.'
       : mode === 'forgot'
         ? 'Recover your account.'
         : 'Choose a new password.';
+
+  async function performLogin(email: string, password: string, saveBiometric: boolean) {
+    const result = await api<LoginResponse>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    if (result.accessToken && result.refreshToken) {
+      await secureStorage.setTokens(result.accessToken, result.refreshToken);
+    }
+    if (native && saveBiometric) {
+      try {
+        await biometricAuth.saveCredentials(email, password);
+        toast.success('Biometric unlock enabled');
+      } catch {
+        toast.info('Signed in. Biometric enrollment was skipped.');
+      }
+    }
+    await hapticNotification('success');
+    await client.invalidateQueries({ queryKey: ['session'] });
+    navigate('/admin/dashboard', { replace: true });
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError('');
@@ -40,12 +94,11 @@ export function AuthPage({ mode = 'login' }: { mode?: 'login' | 'forgot' | 'rese
     const form = new FormData(event.currentTarget);
     try {
       if (mode === 'login') {
-        await api('/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({ email: form.get('email'), password: form.get('password') }),
-        });
-        await client.invalidateQueries({ queryKey: ['session'] });
-        navigate('/admin/dashboard', { replace: true });
+        await performLogin(
+          String(form.get('email') || ''),
+          String(form.get('password') || ''),
+          rememberBiometric,
+        );
       } else {
         const result = await api<{ message: string }>(
           mode === 'forgot' ? '/auth/forgot-password' : '/auth/reset-password',
@@ -58,15 +111,32 @@ export function AuthPage({ mode = 'login' }: { mode?: 'login' | 'forgot' | 'rese
             ),
           },
         );
+        await hapticNotification('success');
         toast.success(result.message);
         if (mode === 'reset') navigate('/admin/login');
       }
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Unable to continue');
+    } catch (err) {
+      await hapticNotification('error');
+      setError(err instanceof Error ? err.message : 'Unable to continue');
     } finally {
       setBusy(false);
     }
   }
+
+  async function loginWithBiometrics() {
+    setError('');
+    setBusy(true);
+    try {
+      const creds = await biometricAuth.getCredentials();
+      await performLogin(creds.email, creds.password, false);
+    } catch (err) {
+      await hapticNotification('error');
+      setError(err instanceof Error ? err.message : 'Biometric authentication failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <main className="auth-shell">
       <SEO title="Administrator" />
@@ -76,6 +146,17 @@ export function AuthPage({ mode = 'login' }: { mode?: 'login' | 'forgot' | 'rese
       <form className="glass auth-form" onSubmit={submit}>
         <p className="eyebrow">Private workspace</p>
         <h1>{title}</h1>
+        {mode === 'login' && native && biometricSaved && (
+          <Button
+            type="button"
+            className="biometric-button"
+            disabled={busy}
+            onClick={() => void loginWithBiometrics()}
+          >
+            <Fingerprint size={18} aria-hidden="true" />
+            Unlock with Biometrics
+          </Button>
+        )}
         {mode !== 'reset' && (
           <label>
             Email address
@@ -100,6 +181,16 @@ export function AuthPage({ mode = 'login' }: { mode?: 'login' | 'forgot' | 'rese
             )}
           </label>
         )}
+        {mode === 'login' && native && biometricAvailable && !biometricSaved && (
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={rememberBiometric}
+              onChange={(event) => setRememberBiometric(event.target.checked)}
+            />
+            Enable biometric unlock for admin sign-in
+          </label>
+        )}
         <p role="alert" className="field-error">
           {error}
         </p>
@@ -119,6 +210,7 @@ export function AuthPage({ mode = 'login' }: { mode?: 'login' | 'forgot' | 'rese
     </main>
   );
 }
+
 export function PasswordChange() {
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
@@ -138,10 +230,13 @@ export function PasswordChange() {
               password: form.get('password'),
             }),
           });
+          await Promise.allSettled([secureStorage.clearTokens(), biometricAuth.clearCredentials()]);
           client.clear();
+          await hapticNotification('success');
           toast.success(result.message);
           navigate('/admin/login');
         } catch (error) {
+          await hapticNotification('error');
           errorToast(error);
         } finally {
           setBusy(false);

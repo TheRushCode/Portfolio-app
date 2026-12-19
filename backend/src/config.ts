@@ -31,6 +31,9 @@ const schema = z.object({
     .default('TheRushCode'),
   GITHUB_TOKEN: z.string().optional(),
   LOG_LEVEL: z.enum(['silent', 'fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+  ALLOW_CAPACITOR_ORIGINS: z.enum(['true', 'false']).optional(),
+  MOBILE_ORIGINS: z.string().optional(),
+  FCM_SERVICE_ACCOUNT_JSON: z.string().optional(),
 });
 export type Config = z.infer<typeof schema>;
 export function readConfig(): Config {

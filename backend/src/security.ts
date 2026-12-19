@@ -1,10 +1,37 @@
 import crypto from 'node:crypto';
 import argon2 from 'argon2';
 import jwt from 'jsonwebtoken';
-import type { CookieOptions, RequestHandler } from 'express';
+import type { CookieOptions, Request, RequestHandler } from 'express';
 import type { Config } from './config.js';
 import { durationSeconds } from './config.js';
 import { Session, User } from './models.js';
+
+const DEFAULT_CAPACITOR_ORIGINS = [
+  'https://localhost',
+  'capacitor://localhost',
+  'http://localhost',
+  'ionic://localhost',
+];
+
+export function capacitorOrigins(config: Config): string[] {
+  if (config.ALLOW_CAPACITOR_ORIGINS === 'false') return [];
+  const custom = (config.MOBILE_ORIGINS || '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  return [...new Set([...DEFAULT_CAPACITOR_ORIGINS, ...custom])];
+}
+
+export function allowedOrigins(config: Config): string[] {
+  return [...new Set([new URL(config.FRONTEND_URL).origin, ...capacitorOrigins(config)])];
+}
+
+export function isMobileClientRequest(req: Request, config: Config): boolean {
+  if (req.get('x-client-platform') !== 'capacitor') return false;
+  const origin = req.get('origin');
+  if (!origin) return true;
+  return capacitorOrigins(config).includes(origin);
+}
 
 export class ApiError extends Error {
   constructor(
@@ -31,6 +58,7 @@ export function cookieOptions(config: Config): CookieOptions {
 export function csrfProtection(config: Config): RequestHandler {
   return (req, res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+    if (isMobileClientRequest(req, config)) return next();
     if (req.get('origin') !== new URL(config.FRONTEND_URL).origin)
       return next(new ApiError(403, 'Untrusted request origin'));
     const cookie: unknown = req.cookies.csrf;
@@ -46,10 +74,16 @@ export function csrfProtection(config: Config): RequestHandler {
     next();
   };
 }
+export function extractBearerToken(req: Request): string | undefined {
+  const header = req.get('authorization');
+  if (!header) return undefined;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1];
+}
 export function requireAdmin(config: Config): RequestHandler {
   return async (req, res, next) => {
     try {
-      const token: unknown = req.cookies.access;
+      const token: unknown = extractBearerToken(req) || req.cookies.access;
       if (typeof token !== 'string') throw new ApiError(401, 'Please sign in');
       const payload = jwt.verify(token, config.JWT_ACCESS_SECRET, {
         algorithms: ['HS256'],

@@ -5,6 +5,8 @@ import { languages } from './code-languages';
 import { slugify } from '../../shared/src/contracts';
 import { Button } from './components/ui/button';
 import { errorToast } from './api';
+import { openExternalUrl } from './mobile/files';
+import { isNativePlatform, resolveMediaUrl } from './mobile/platform';
 function CodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -64,10 +66,20 @@ export function Markdown({ content }: { content: string }) {
             </h3>
           ),
           a: ({ href, children }) => (
-            <a href={href} rel="noopener noreferrer">
+            <a
+              href={href}
+              rel="noopener noreferrer"
+              onClick={(event) => {
+                if (isNativePlatform() && href && /^https?:\/\//i.test(href)) {
+                  event.preventDefault();
+                  void openExternalUrl(href);
+                }
+              }}
+            >
               {children}
             </a>
           ),
+          img: ({ src, alt }) => <img src={resolveMediaUrl(src)} alt={alt || ''} loading="lazy" />,
         }}
       >
         {content}

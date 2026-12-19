@@ -8,11 +8,17 @@ import pino from 'pino';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
-import { inquirySchema, messageStatuses } from '../../shared/src/contracts.js';
+import {
+  inquirySchema,
+  messageStatuses,
+  pushTokenSchema,
+  pushUnregisterSchema,
+} from '../../shared/src/contracts.js';
 import type { Config } from './config.js';
-import { Analytics, AuditLog, Content, Media, Message } from './models.js';
+import { Analytics, AuditLog, Content, DeviceToken, Media, Message } from './models.js';
 import {
   ApiError,
+  allowedOrigins,
   cookieOptions,
   csrfProtection,
   hashToken,
@@ -22,6 +28,7 @@ import {
 import { authRouter } from './auth.js';
 import { audit, contentRouter, pagination, validId, resource } from './content.js';
 import { deliverInquiry } from './email.js';
+import { isPushConfigured, sendInquiryPushNotification } from './push.js';
 import { mediaProvider, mediaRouter, mediaUsage, type MediaProvider } from './media.js';
 import { openApi } from './openapi.js';
 
@@ -33,10 +40,19 @@ export function createApp(config: Config, dependencies: { media?: MediaProvider 
   const app = express();
   const logger = pino({ level: config.LOG_LEVEL });
   const storage = dependencies.media || mediaProvider(config);
+  const permittedOrigins = allowedOrigins(config);
   app.disable('x-powered-by');
   app.set('trust proxy', config.NODE_ENV === 'production' ? 1 : false);
-  app.use(helmet());
-  app.use(cors({ origin: new URL(config.FRONTEND_URL).origin, credentials: true }));
+  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (!origin || permittedOrigins.includes(origin)) callback(null, true);
+        else callback(null, false);
+      },
+      credentials: true,
+    }),
+  );
   app.use(express.json({ limit: '128kb' }));
   app.use(cookieParser());
   app.use((req, _res, next) => {
@@ -167,6 +183,14 @@ export function createApp(config: Config, dependencies: { media?: MediaProvider 
       }
       if (!item) throw new ApiError(503, 'Please try again later');
       await deliverInquiry(config, item.id);
+      void sendInquiryPushNotification(config, {
+        id: item.id,
+        name: item.name,
+        subject: item.subject,
+        inquiryType: item.inquiryType,
+      }).catch(() => {
+        /* Push delivery failures never reject a saved inquiry. */
+      });
       res
         .status(201)
         .json({ message: 'Your inquiry has been saved. Thank you for getting in touch.' });
@@ -412,6 +436,37 @@ export function createApp(config: Config, dependencies: { media?: MediaProvider 
     if (!item) throw new ApiError(404, 'Inquiry not found');
     await audit(res.locals.user.id, 'delete', 'messages', req.params.id);
     res.status(204).end();
+  });
+  admin.get('/notifications/status', async (_req, res) => {
+    const registeredDevices = await DeviceToken.countDocuments({
+      userId: res.locals.user.id,
+      enabled: true,
+    });
+    res.json({ configured: isPushConfigured(config), registeredDevices });
+  });
+  admin.post('/notifications/register', async (req, res) => {
+    const data = pushTokenSchema.parse(req.body);
+    await DeviceToken.findOneAndUpdate(
+      { token: data.token },
+      {
+        $set: {
+          userId: res.locals.user.id,
+          platform: data.platform,
+          deviceName: data.deviceName,
+          enabled: true,
+          lastSeenAt: new Date(),
+        },
+      },
+      { upsert: true, returnDocument: 'after' },
+    );
+    await audit(res.locals.user.id, 'register push token', 'notifications');
+    res.status(201).json({ registered: true });
+  });
+  admin.delete('/notifications/register', async (req, res) => {
+    const data = pushUnregisterSchema.parse(req.body);
+    await DeviceToken.deleteOne({ userId: res.locals.user.id, token: data.token });
+    await audit(res.locals.user.id, 'unregister push token', 'notifications');
+    res.json({ unregistered: true });
   });
   app.use((_req, res) => res.status(404).json({ error: 'Endpoint not found' }));
   app.use(

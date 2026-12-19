@@ -9,5 +9,5 @@
     "skipLibCheck": true
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["dist"]
+  "exclude": ["dist", "android", "ios"]
 }

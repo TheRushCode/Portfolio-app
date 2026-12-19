@@ -9,6 +9,8 @@ import { AdminGuard } from './auth';
 import { useTheme } from './store';
 import { ApiError } from './api';
 import { Button } from './components/ui/button';
+import { MobileBottomNav, OfflineBanner } from './mobile/components';
+import { resolveApiUrl, resolveMediaUrl } from './mobile/platform';
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -71,5 +73,22 @@ describe('Accessible UI and unavailable states', () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new ApiError('Service unavailable', 503));
     wrapper(<AdminGuard />);
     expect(await screen.findByRole('alert')).toBeTruthy();
+  });
+  it('renders mobile bottom navigation and offline fallback state', () => {
+    const onlineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    wrapper(
+      <>
+        <OfflineBanner />
+        <MobileBottomNav />
+      </>,
+    );
+    expect(screen.getByRole('status').textContent).toContain('offline');
+    const nav = screen.getByRole('navigation', { name: 'Bottom navigation' });
+    expect(nav.querySelectorAll('a')).toHaveLength(5);
+    onlineSpy.mockRestore();
+  });
+  it('resolves API paths while keeping local public assets relative', () => {
+    expect(resolveMediaUrl('/photo2.jpg')).toBe('/photo2.jpg');
+    expect(resolveApiUrl('/api/v1/health')).toContain('/api/v1/health');
   });
 });

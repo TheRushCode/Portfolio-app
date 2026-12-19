@@ -214,6 +214,18 @@ export const messageStatuses = [
   'spam',
   'archived',
 ] as const;
+export const pushTokenSchema = z
+  .object({
+    token: z.string().trim().min(10).max(4096),
+    platform: z.enum(['android', 'ios']),
+    deviceName: short.default(''),
+  })
+  .strict();
+export const pushUnregisterSchema = z
+  .object({
+    token: z.string().trim().min(10).max(4096),
+  })
+  .strict();
 export function slugify(value: string) {
   return value
     .toLowerCase()

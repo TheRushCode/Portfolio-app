@@ -22,7 +22,14 @@
     "format:check": "prettier --check backend frontend shared scripts tests docs api *.json *.ts *.js .github render.yaml README.md",
     "format": "prettier --write backend frontend shared scripts tests docs api *.json *.ts *.js .github render.yaml README.md",
     "dev": "concurrently -k \"npm run dev:backend\" \"npm run dev:frontend\"",
-    "images:optimize": "tsx scripts/optimize-images.ts"
+    "images:optimize": "tsx scripts/optimize-images.ts",
+    "mobile:assets": "tsx scripts/generate-mobile-assets.ts && npm run cap:assets -w frontend",
+    "mobile:build": "npm run build -w shared && npm run build:mobile -w frontend",
+    "mobile:sync": "npm run mobile:build && npm run cap:sync -w frontend",
+    "mobile:android": "npm run cap:android -w frontend",
+    "mobile:ios": "npm run cap:ios -w frontend",
+    "mobile:apk": "npm run mobile:sync && tsx scripts/build-android.ts debug",
+    "mobile:aab": "npm run mobile:sync && tsx scripts/build-android.ts release-bundle"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

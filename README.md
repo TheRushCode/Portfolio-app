@@ -55,6 +55,10 @@ The frontend runs at http://localhost:5173, backend at http://localhost:5000, an
 | npm run test:e2e         | Run browser and accessibility tests                    |
 | npm run images:optimize  | Recreate image derivatives from preserved originals    |
 | npm run build            | Compile workspaces and generate public route snapshots |
+| npm run mobile:build     | Build shared contracts and Capacitor mobile frontend   |
+| npm run mobile:sync      | Sync mobile build into Android and iOS Capacitor apps  |
+| npm run mobile:apk       | Build debug Android APK into mobile-builds/            |
+| npm run mobile:aab       | Build release Android AAB into mobile-builds/          |
 
 Tests create isolated temporary MongoDB replica sets. They never use MONGODB_URI. The first run downloads a test binary. Browser tests start their own backend and frontend. Install the browser with npx playwright install chromium. On Windows, the installed Edge browser can be selected by setting PLAYWRIGHT_CHANNEL=msedge before running browser tests. Synthetic administrator credentials live exclusively in test support files.
 
@@ -78,7 +82,7 @@ Contact inquiries are stored before email delivery. Failed or unavailable delive
 
 Configure the backend through render.yaml and the frontend through the root vercel.json. In Vercel choose this repository's root as the project root so the gateway and workspaces are included. Set BACKEND_URL to the Render HTTPS origin and use the same random GATEWAY_SECRET on both hosts. Set the backend FRONTEND_URL to the exact Vercel/custom-domain origin. All browser API requests then share the frontend origin and cookie scope.
 
-The supplied configuration prepares deployments. Live provider checks and production cookie verification require your accounts and configuration. See docs/DEPLOYMENT.md for Atlas, Brevo, Cloudinary, environment and backup instructions.
+The supplied configuration prepares deployments. Live provider checks and production cookie verification require your accounts and configuration. See docs/DEPLOYMENT.md for Atlas, Brevo, Cloudinary, environment and backup instructions, and [docs/MOBILE.md](docs/MOBILE.md) for Capacitor Android and iOS setup, native features, signing, and deployment.
 
 ## Security and verification
 

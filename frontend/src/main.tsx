@@ -8,12 +8,13 @@ import {
   Link,
   Outlet,
   useLocation,
+  useNavigate,
   Navigate,
 } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Toaster } from 'sonner';
-import { Menu, X, Sun, Moon, Code2, ArrowUpRight } from 'lucide-react';
+import { Menu, X, Sun, Moon, Code2, ArrowUpRight, Shield } from 'lucide-react';
 import {
   Home,
   About,
@@ -30,7 +31,13 @@ import { useTheme } from './store';
 import { api } from './api';
 import { useContent } from './hooks';
 import { Button } from './components/ui/button';
+import { MobileBottomNav, OfflineBanner, PullToRefresh } from './mobile/components';
+import { openExternalUrl } from './mobile/files';
+import { hapticImpact } from './mobile/haptics';
+import { initMobileAppLifecycle, syncStatusBar } from './mobile/lifecycle';
+import { isNativePlatform } from './mobile/platform';
 import './styles/globals.css';
+
 const admin = () => import('./admin/pages');
 const AdminLayout = lazy(() => admin().then((module) => ({ default: module.AdminLayout })));
 const Dashboard = lazy(() => admin().then((module) => ({ default: module.Dashboard })));
@@ -40,6 +47,7 @@ const MediaLibrary = lazy(() => admin().then((module) => ({ default: module.Medi
 const AnalyticsPage = lazy(() => admin().then((module) => ({ default: module.AnalyticsPage })));
 const AuditPage = lazy(() => admin().then((module) => ({ default: module.AuditPage })));
 const SecurityPage = lazy(() => admin().then((module) => ({ default: module.SecurityPage })));
+
 const links = [
   ['/', 'Home'],
   ['/about', 'About'],
@@ -49,35 +57,49 @@ const links = [
   ['/resume', 'Resume'],
   ['/contact', 'Contact'],
 ];
+
 function ThemeToggle() {
   const { theme, setTheme } = useTheme();
   return (
     <Button
       className="icon-button"
       aria-label="Toggle color theme"
-      onClick={() => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')}
+      onClick={() => {
+        void hapticImpact('light');
+        setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+      }}
     >
       {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
     </Button>
   );
 }
+
 function AppEffects() {
   const location = useLocation();
+  const navigate = useNavigate();
   const { theme } = useTheme();
   const settings = useContent('settings');
   const preferences = settings.data?.items[0]?.data as
     { analyticsEnabled?: boolean; defaultTheme?: 'dark' | 'light' | 'system' } | undefined;
   const effectiveTheme = localStorage.getItem('theme') ? theme : preferences?.defaultTheme || theme;
+
+  useEffect(() => {
+    return initMobileAppLifecycle(navigate);
+  }, [navigate]);
+
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const apply = () => {
-      document.documentElement.dataset.theme =
+      const resolved =
         effectiveTheme === 'system' ? (media.matches ? 'dark' : 'light') : effectiveTheme;
+      document.documentElement.dataset.theme = resolved;
+      void syncStatusBar(resolved);
     };
     apply();
     media.addEventListener('change', apply);
     return () => media.removeEventListener('change', apply);
   }, [effectiveTheme]);
+
   useEffect(() => {
     if (location.hash) {
       requestAnimationFrame(() =>
@@ -98,12 +120,18 @@ function AppEffects() {
   }, [location.pathname, location.hash, preferences?.analyticsEnabled]);
   return null;
 }
+
 function Layout() {
   const [open, setOpen] = useState(false);
   const profile = useContent('profile').data?.items[0]?.data;
   const settings = useContent('settings').data?.items[0]?.data;
   const name = profile && 'name' in profile ? profile.name : 'Rushikesh Waghmare';
   const brand = settings && 'siteTitle' in settings ? settings.siteTitle : 'TheRushCode';
+  const githubHref =
+    profile && 'githubUrl' in profile && profile.githubUrl
+      ? profile.githubUrl
+      : 'https://github.com/TheRushCode';
+
   return (
     <>
       <a className="skip-link" href="#main-content">
@@ -127,12 +155,14 @@ function Layout() {
           {profile && 'githubUrl' in profile && profile.githubUrl && (
             <a
               className="icon-link"
-              href={
-                profile && 'githubUrl' in profile
-                  ? profile.githubUrl
-                  : 'https://github.com/TheRushCode'
-              }
+              href={githubHref}
               aria-label="GitHub profile"
+              onClick={(event) => {
+                if (isNativePlatform()) {
+                  event.preventDefault();
+                  void openExternalUrl(githubHref);
+                }
+              }}
             >
               <Code2 size={19} />
             </a>
@@ -154,6 +184,17 @@ function Layout() {
                       {label}
                     </NavLink>
                   ))}
+                  <NavLink to="/privacy" onClick={() => setOpen(false)}>
+                    Privacy policy
+                  </NavLink>
+                  <NavLink
+                    className="mobile-admin-link"
+                    to="/admin/dashboard"
+                    onClick={() => setOpen(false)}
+                  >
+                    <Shield size={16} aria-hidden="true" />
+                    Admin CMS
+                  </NavLink>
                 </nav>
                 <Dialog.Close asChild>
                   <Button aria-label="Close navigation">
@@ -166,9 +207,12 @@ function Layout() {
           </Dialog.Root>
         </div>
       </header>
-      <main id="main-content" className="public-main">
-        <Outlet />
-      </main>
+      <OfflineBanner />
+      <PullToRefresh>
+        <main id="main-content" className="public-main">
+          <Outlet />
+        </main>
+      </PullToRefresh>
       <footer className="site-footer">
         <div>
           <Link className="brand" to="/">
@@ -182,14 +226,17 @@ function Layout() {
             Start a conversation <ArrowUpRight size={16} />
           </Link>
           <Link to="/privacy">Privacy policy</Link>
+          <Link to="/admin/dashboard">Admin CMS</Link>
           <span>
             © {new Date().getFullYear()} {name}
           </span>
         </div>
       </footer>
+      <MobileBottomNav />
     </>
   );
 }
+
 function App() {
   return (
     <>
@@ -232,13 +279,23 @@ function App() {
           </Route>
         </Routes>
       </Suspense>
-      <Toaster richColors position="bottom-right" />
+      <Toaster richColors position={isNativePlatform() ? 'top-center' : 'bottom-right'} />
     </>
   );
 }
+
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: 1, staleTime: 30000, refetchOnWindowFocus: false } },
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      staleTime: 30000,
+      gcTime: 1000 * 60 * 30,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: true,
+    },
+  },
 });
+
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>

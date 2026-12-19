@@ -1,5 +1,8 @@
 node_modules
 **/dist
+frontend/android
+frontend/ios
+mobile-builds
 package-lock.json
 index.html
 style.css

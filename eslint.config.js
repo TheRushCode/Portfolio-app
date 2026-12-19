@@ -5,6 +5,8 @@ export default tseslint.config(
     ignores: [
       'node_modules/**',
       '**/dist/**',
+      'frontend/android/**',
+      'frontend/ios/**',
       'test-results/**',
       'playwright-report/**',
       'index.html',

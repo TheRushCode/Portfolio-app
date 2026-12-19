@@ -13,6 +13,7 @@ import {
   createRefresh,
   hashPassword,
   hashToken,
+  isMobileClientRequest,
   randomToken,
   requireAdmin,
   verifyPassword,
@@ -46,12 +47,14 @@ export function authRouter(config: Config) {
       ],
       { session: transaction },
     );
+    const accessToken = createAccess(config, userId, session.id);
     const options = cookieOptions(config);
-    res.cookie('access', createAccess(config, userId, session.id), {
+    res.cookie('access', accessToken, {
       ...options,
       maxAge: durationSeconds(config.JWT_ACCESS_EXPIRY) * 1000,
     });
     res.cookie('refresh', refresh, options);
+    return { accessToken, refreshToken: refresh };
   }
   router.post('/login', async (req, res) => {
     const data = loginSchema.parse(req.body);
@@ -63,15 +66,24 @@ export function authRouter(config: Config) {
       ? await verifyPassword(user.passwordHash, data.password)
       : (await hashPassword(data.password), false);
     if (!user || !valid) throw new ApiError(401, 'Invalid email or password');
-    await issue(user.id, crypto.randomUUID(), res);
+    const tokens = await issue(user.id, crypto.randomUUID(), res);
     user.lastLoginAt = new Date();
     await user.save();
     await AuditLog.create({ userId: user.id, action: 'login', resource: 'sessions' });
-    res.json({ user: { id: user.id, name: user.name, email: user.email } });
+    const mobile = isMobileClientRequest(req, config);
+    res.json({
+      user: { id: user.id, name: user.name, email: user.email },
+      ...(mobile ? tokens : {}),
+    });
   });
   router.get('/me', protectedRoute, (_req, res) => res.json({ user: res.locals.user }));
   router.post('/refresh', async (req, res) => {
-    const token: unknown = req.cookies.refresh;
+    const mobile = isMobileClientRequest(req, config);
+    const bodyToken =
+      req.body && typeof req.body === 'object' && 'refreshToken' in req.body
+        ? (req.body as { refreshToken?: unknown }).refreshToken
+        : undefined;
+    const token: unknown = req.cookies.refresh || (mobile ? bodyToken : undefined);
     if (typeof token !== 'string') throw new ApiError(401, 'Please sign in');
     let payload: jwt.JwtPayload;
     try {
@@ -86,6 +98,7 @@ export function authRouter(config: Config) {
       throw new ApiError(401, 'Please sign in');
     }
     let reused = false;
+    let issuedTokens: { accessToken: string; refreshToken: string } | undefined;
     await mongoose.connection.transaction(async (transaction) => {
       const old = await Session.findOneAndUpdate(
         { tokenHash: hashToken(token), revokedAt: null, expiresAt: { $gt: new Date() } },
@@ -105,15 +118,25 @@ export function authRouter(config: Config) {
         transaction,
       );
       if (!user) throw new ApiError(401, 'Please sign in');
-      await issue(user.id, old.tokenFamilyId, res, transaction);
+      issuedTokens = await issue(user.id, old.tokenFamilyId, res, transaction);
     });
     if (reused) throw new ApiError(401, 'Session expired. Please sign in again');
-    res.json({ refreshed: true });
+    res.json({ refreshed: true, ...(mobile && issuedTokens ? issuedTokens : {}) });
   });
   router.post('/logout', async (req, res) => {
-    if (typeof req.cookies.refresh === 'string')
+    const bodyToken =
+      req.body && typeof req.body === 'object' && 'refreshToken' in req.body
+        ? (req.body as { refreshToken?: unknown }).refreshToken
+        : undefined;
+    const refreshToken =
+      typeof req.cookies.refresh === 'string'
+        ? req.cookies.refresh
+        : isMobileClientRequest(req, config) && typeof bodyToken === 'string'
+          ? bodyToken
+          : undefined;
+    if (refreshToken)
       await Session.updateMany(
-        { tokenHash: hashToken(req.cookies.refresh) },
+        { tokenHash: hashToken(refreshToken) },
         { $set: { revokedAt: new Date() } },
       );
     res.clearCookie('access', cookieOptions(config));

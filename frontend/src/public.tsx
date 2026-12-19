@@ -6,7 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { motion, useReducedMotion } from 'motion/react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowUpRight, ArrowRight, Layers, Code2, Mail } from 'lucide-react';
+import { ArrowUpRight, ArrowRight, Layers, Code2, Mail, Share2, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   inquirySchema,
@@ -16,6 +16,10 @@ import {
 } from '../../shared/src/contracts';
 import { api, errorToast } from './api';
 import { useContent, useRecord } from './hooks';
+import { downloadAndShareResume, openExternalUrl, shareContent } from './mobile/files';
+import { hapticImpact, hapticNotification } from './mobile/haptics';
+import { useNetworkStatus } from './mobile/network';
+import { isNativePlatform, resolveApiUrl, resolveMediaUrl } from './mobile/platform';
 const MarkdownContent = lazy(() =>
   import('./markdown').then((module) => ({ default: module.Markdown })),
 );
@@ -30,17 +34,47 @@ import { SEO } from './seo';
 import { Button } from './components/ui/button';
 import SpotlightCard from './components/reactbits/SpotlightCard';
 
+function ExternalLink({
+  href,
+  className,
+  children,
+}: {
+  href: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <a
+      className={className}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(event) => {
+        if (isNativePlatform()) {
+          event.preventDefault();
+          void openExternalUrl(href);
+        }
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
 type Project = z.infer<typeof resourceSchemas.projects>;
 type Profile = z.infer<typeof resourceSchemas.profile>;
 export function QueryState({
   pending,
   error,
+  onRetry,
   children,
 }: {
   pending: boolean;
   error: Error | null;
+  onRetry?: () => void;
   children: ReactNode;
 }) {
+  const { connected } = useNetworkStatus();
   if (pending)
     return (
       <div className="skeleton" role="status">
@@ -50,8 +84,8 @@ export function QueryState({
   if (error)
     return (
       <div className="notice" role="alert">
-        <p>{error.message}</p>
-        <Button onClick={() => window.location.reload()}>Try again</Button>
+        <p>{!connected ? 'No internet connection. Reconnect and try again.' : error.message}</p>
+        <Button onClick={() => (onRetry ? onRetry() : window.location.reload())}>Try again</Button>
       </div>
     );
   return <>{children}</>;
@@ -79,7 +113,13 @@ export function ProjectCard({ record }: { record: ContentRecord }) {
     <article className="project-card glass">
       {project.thumbnail ? (
         <Link to={'/projects/' + project.slug} tabIndex={-1} aria-hidden="true">
-          <img loading="lazy" src={project.thumbnail} alt="" width="640" height="400" />
+          <img
+            loading="lazy"
+            src={resolveMediaUrl(project.thumbnail)}
+            alt=""
+            width="640"
+            height="400"
+          />
         </Link>
       ) : (
         <div className="project-art" aria-hidden="true">
@@ -104,8 +144,8 @@ export function ProjectCard({ record }: { record: ContentRecord }) {
           ))}
         </div>
         <div className="actions">
-          {project.githubUrl && <a href={project.githubUrl}>Source code ↗</a>}
-          {project.liveUrl && <a href={project.liveUrl}>Live website ↗</a>}
+          {project.githubUrl && <ExternalLink href={project.githubUrl}>Source code ↗</ExternalLink>}
+          {project.liveUrl && <ExternalLink href={project.liveUrl}>Live website ↗</ExternalLink>}
         </div>
       </div>
     </article>
@@ -157,7 +197,18 @@ export function Home() {
                 {resume.data?.items[0] && (
                   <a
                     className="text-link"
-                    href={'/api/v1/resume/' + resume.data.items[0].data.slug + '/download'}
+                    href={resolveApiUrl(
+                      '/api/v1/resume/' + resume.data.items[0].data.slug + '/download',
+                    )}
+                    onClick={(event) => {
+                      if (isNativePlatform()) {
+                        event.preventDefault();
+                        void downloadAndShareResume(
+                          resume.data!.items[0].data.slug,
+                          resume.data!.items[0].data.title,
+                        ).catch(errorToast);
+                      }
+                    }}
                   >
                     Download resume
                   </a>
@@ -165,14 +216,20 @@ export function Home() {
               </div>
               <div className="social-links">
                 {data.githubUrl && (
-                  <a href={data.githubUrl}>
+                  <ExternalLink href={data.githubUrl}>
                     <Code2 size={17} />
                     GitHub
-                  </a>
+                  </ExternalLink>
                 )}
-                {data.linkedinUrl && <a href={data.linkedinUrl}>LinkedIn ↗</a>}
-                {data.facebookUrl && <a href={data.facebookUrl}>Facebook ↗</a>}
-                {data.instagramUrl && <a href={data.instagramUrl}>Instagram ↗</a>}
+                {data.linkedinUrl && (
+                  <ExternalLink href={data.linkedinUrl}>LinkedIn ↗</ExternalLink>
+                )}
+                {data.facebookUrl && (
+                  <ExternalLink href={data.facebookUrl}>Facebook ↗</ExternalLink>
+                )}
+                {data.instagramUrl && (
+                  <ExternalLink href={data.instagramUrl}>Instagram ↗</ExternalLink>
+                )}
                 {data.publicEmail && (
                   <a href={'mailto:' + data.publicEmail}>
                     <Mail size={17} />
@@ -184,7 +241,7 @@ export function Home() {
             <div className="portrait-wrap">
               <img
                 className="portrait"
-                src={data.profileImage}
+                src={resolveMediaUrl(data.profileImage)}
                 alt={data.name}
                 width="480"
                 height="600"
@@ -300,7 +357,7 @@ function ContentCard({ record }: { record: ContentRecord }) {
       {'coverImage' in data && data.coverImage && (
         <img
           className="blog-cover"
-          src={data.coverImage}
+          src={resolveMediaUrl(data.coverImage)}
           alt=""
           loading="lazy"
           width="640"
@@ -375,9 +432,11 @@ function ContentCard({ record }: { record: ContentRecord }) {
         <Link to={'/contact?service=' + encodeURIComponent(data.title)}>{data.inquiryLabel} ↗</Link>
       )}
       {'verificationUrl' in data && data.verificationUrl && (
-        <a href={data.verificationUrl}>Verify credential ↗</a>
+        <ExternalLink href={data.verificationUrl}>Verify credential ↗</ExternalLink>
       )}
-      {'media' in data && data.media && <a href={data.media}>View certificate ↗</a>}
+      {'media' in data && data.media && (
+        <ExternalLink href={resolveMediaUrl(data.media)}>View certificate ↗</ExternalLink>
+      )}
     </article>
   );
 }
@@ -391,10 +450,19 @@ export function About() {
         eyebrow="The person behind TheRushCode"
         title="Always learning. Always building."
       />
-      <QueryState pending={query.isPending} error={query.error}>
+      <QueryState
+        pending={query.isPending}
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      >
         {data && (
           <div className="about-layout">
-            <img src={data.profileImage} alt={data.name} width="360" height="450" />
+            <img
+              src={resolveMediaUrl(data.profileImage)}
+              alt={data.name}
+              width="360"
+              height="450"
+            />
             <div>
               <h2>{data.name}</h2>
               <Markdown content={data.biography} />
@@ -635,7 +703,7 @@ export function Details({ blog = false, preview }: { blog?: boolean; preview?: C
           {data.coverImage && (
             <img
               className="case-cover"
-              src={data.coverImage}
+              src={resolveMediaUrl(data.coverImage)}
               alt={data.title + ' cover'}
               width="1200"
               height="675"
@@ -647,18 +715,40 @@ export function Details({ blog = false, preview }: { blog?: boolean; preview?: C
             {Math.max(1, Math.ceil(data.content.split(/\s+/).length / 200))} min read
           </p>
           <ArticleBody content={data.content} />
-          <Button
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(window.location.href);
-                toast.success('Article link copied');
-              } catch (error) {
-                errorToast(error);
-              }
-            }}
-          >
-            Copy article link
-          </Button>
+          <div className="actions">
+            <Button
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(
+                    (import.meta.env.VITE_SITE_URL || window.location.origin) +
+                      '/blog/' +
+                      data.slug,
+                  );
+                  void hapticImpact('light');
+                  toast.success('Article link copied');
+                } catch (error) {
+                  errorToast(error);
+                }
+              }}
+            >
+              Copy article link
+            </Button>
+            <Button
+              onClick={() => {
+                void shareContent({
+                  title: data.title,
+                  text: data.excerpt,
+                  url:
+                    (import.meta.env.VITE_SITE_URL || window.location.origin) +
+                    '/blog/' +
+                    data.slug,
+                }).catch(errorToast);
+              }}
+            >
+              <Share2 size={16} aria-hidden="true" />
+              Share article
+            </Button>
+          </div>
         </>
       ) : null}
       {'status' in data && (
@@ -671,20 +761,35 @@ export function Details({ blog = false, preview }: { blog?: boolean; preview?: C
           </div>
           <div className="actions">
             {data.liveUrl && (
-              <a className="button button-primary" href={data.liveUrl}>
+              <ExternalLink className="button button-primary" href={data.liveUrl}>
                 Live website ↗
-              </a>
+              </ExternalLink>
             )}
             {data.githubUrl && (
-              <a className="button" href={data.githubUrl}>
+              <ExternalLink className="button" href={data.githubUrl}>
                 Source code ↗
-              </a>
+              </ExternalLink>
             )}
+            <Button
+              onClick={() => {
+                void shareContent({
+                  title: data.title,
+                  text: data.shortDescription,
+                  url:
+                    (import.meta.env.VITE_SITE_URL || window.location.origin) +
+                    '/projects/' +
+                    data.slug,
+                }).catch(errorToast);
+              }}
+            >
+              <Share2 size={16} aria-hidden="true" />
+              Share project
+            </Button>
           </div>
           {data.thumbnail && (
             <img
               className="case-cover"
-              src={data.thumbnail}
+              src={resolveMediaUrl(data.thumbnail)}
               alt={data.title + ' screenshot'}
               width="1200"
               height="750"
@@ -736,7 +841,7 @@ export function Details({ blog = false, preview }: { blog?: boolean; preview?: C
                   <Dialog.Root key={src}>
                     <Dialog.Trigger className="gallery-trigger">
                       <img
-                        src={src}
+                        src={resolveMediaUrl(src)}
                         alt={data.title + ' screenshot ' + (index + 1)}
                         loading="lazy"
                       />
@@ -750,7 +855,10 @@ export function Details({ blog = false, preview }: { blog?: boolean; preview?: C
                         <Dialog.Description>
                           Application screenshot. Press Escape to close.
                         </Dialog.Description>
-                        <img src={src} alt={data.title + ' screenshot ' + (index + 1)} />
+                        <img
+                          src={resolveMediaUrl(src)}
+                          alt={data.title + ' screenshot ' + (index + 1)}
+                        />
                         <Dialog.Close asChild>
                           <Button>Close</Button>
                         </Dialog.Close>
@@ -839,37 +947,94 @@ export function Resume() {
   const data = profile.data?.items[0]?.data as Profile | undefined;
   const current = resume.data?.items[0]?.data as
     z.infer<typeof resourceSchemas.resumes> | undefined;
+  const native = isNativePlatform();
+  const [downloading, setDownloading] = useState(false);
+
+  async function handleDownloadAndShare() {
+    if (!current) return;
+    setDownloading(true);
+    try {
+      await downloadAndShareResume(current.slug, current.title);
+    } catch (error) {
+      errorToast(error);
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   return (
     <>
       <SEO title="Resume" />
       <PageHeading title={data?.name || 'Resume'} description={data?.professionalTitle} />
       <div className="actions no-print">
-        <Button onClick={() => window.print()}>Print resume</Button>
+        {!native && <Button onClick={() => window.print()}>Print resume</Button>}
         {current && (
-          <a
-            className="button button-primary"
-            href={'/api/v1/resume/' + current.slug + '/download'}
-          >
-            Download PDF
-          </a>
+          <>
+            <a
+              className="button button-primary"
+              href={resolveApiUrl('/api/v1/resume/' + current.slug + '/download')}
+              onClick={(event) => {
+                if (native) {
+                  event.preventDefault();
+                  void handleDownloadAndShare();
+                }
+              }}
+            >
+              <Download size={16} aria-hidden="true" />
+              {downloading ? 'Preparing PDF…' : 'Download PDF'}
+            </a>
+            <Button
+              onClick={() => {
+                void shareContent({
+                  title: current.title,
+                  text: 'Resume from TheRushCode',
+                  url: (import.meta.env.VITE_SITE_URL || window.location.origin) + '/resume',
+                }).catch(errorToast);
+              }}
+            >
+              <Share2 size={16} aria-hidden="true" />
+              Share
+            </Button>
+          </>
         )}
       </div>
       {data && <p>{data.biography}</p>}
-      <QueryState pending={resume.isPending} error={resume.error}>
+      <QueryState
+        pending={resume.isPending}
+        error={resume.error}
+        onRetry={() => void resume.refetch()}
+      >
         {current ? (
           <section className="no-print">
             <h2>{current.title}</h2>
             <p>{current.description}</p>
-            <object
-              className="resume-preview"
-              data={current.file}
-              type="application/pdf"
-              aria-label="Resume PDF preview"
-            >
-              <p>
-                Your browser can open the resume using the <a href={current.file}>PDF link</a>.
-              </p>
-            </object>
+            {native ? (
+              <div className="glass content-card">
+                <p>
+                  Download the latest PDF copy directly to your device or share it with another app.
+                </p>
+                <Button
+                  variant="primary"
+                  disabled={downloading}
+                  onClick={() => void handleDownloadAndShare()}
+                >
+                  <Download size={16} aria-hidden="true" />
+                  {downloading ? 'Downloading PDF…' : 'Open & Share Resume PDF'}
+                </Button>
+              </div>
+            ) : (
+              <object
+                className="resume-preview"
+                data={resolveMediaUrl(current.file)}
+                type="application/pdf"
+                aria-label="Resume PDF preview"
+              >
+                <p>
+                  Your browser can open the resume using the{' '}
+                  <a href={resolveMediaUrl(current.file)}>PDF link</a>.
+                </p>
+              </object>
+            )}
           </section>
         ) : (
           <p className="notice">A downloadable PDF will appear when a resume is published.</p>
@@ -948,7 +1113,9 @@ export function Contact() {
               setSuccess(result.message);
               form.reset();
               setKey(crypto.randomUUID());
+              void hapticNotification('success');
             } catch (error) {
+              void hapticNotification('error');
               errorToast(error);
             }
           })}
@@ -1035,7 +1202,7 @@ export function GitHubSection() {
     <section>
       <div className="section-heading">
         <h2>On GitHub</h2>
-        <a href="https://github.com/TheRushCode">View profile ↗</a>
+        <ExternalLink href="https://github.com/TheRushCode">View profile ↗</ExternalLink>
       </div>
       {query.isPending ? (
         <p role="status">Loading GitHub…</p>
@@ -1054,7 +1221,7 @@ export function GitHubSection() {
                 <article className="glass content-card" key={repo.name}>
                   <Code2 size={22} />
                   <h3>
-                    <a href={repo.url}>{repo.name} ↗</a>
+                    <ExternalLink href={repo.url}>{repo.name} ↗</ExternalLink>
                   </h3>
                   <p>{repo.description}</p>
                   <p className="muted">
